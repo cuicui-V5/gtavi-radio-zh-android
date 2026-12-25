@@ -98,6 +98,8 @@ class RecognitionController(
     @Volatile private var audioSourceLabel = "麦克风"
     @Volatile private var lastStreamFrames = 0
     private var streamWatchdog: java.util.Timer? = null
+    private var streamDelayTimer: java.util.Timer? = null
+    private var postRegistRetryRemaining = 0
     @Volatile private var streamGeneration = 0
     @Volatile private var pendingRegisterGeneration = 0
     private var pendingStreamHost = ""; private var pendingStreamAccountId = ""
@@ -718,6 +720,14 @@ class RecognitionController(
             override fun onEvent(type: Int, text: String) = handleStreamingEvent(text)
             override fun onRegisterResult(requestId: Int, ok: Boolean, registKey: String, morning: String, nickname: String) =
                 submitStream { handleRegisterResult(requestId, ok, registKey, morning, nickname) }
+            override fun onLog(level: Int, message: String) {
+                val lvl = when (level) {
+                    3 -> DebugLogLevel.ERROR
+                    2 -> DebugLogLevel.WARN
+                    else -> DebugLogLevel.INFO
+                }
+                DebugDiagnostics.log(lvl, "ChiakiLib", message)
+            }
         })
     }
     /** 投递任务到串行执行器；release 后执行器已关闭，忽略迟到回调与看门狗任务。 */
@@ -749,6 +759,7 @@ class RecognitionController(
                 generation = if (error == null) ++streamGeneration else 0
                 if (error == null) {
                     streamPhase = StreamPhase.PREPARING; streamConfigActive = true; setAudioSourceLabel("PS5 串流")
+                    cancelStreamDelayTimerLocked(); postRegistRetryRemaining = 0
                     pendingStreamHost = trimmedHost; pendingStreamAccountId = trimmedAccountId
                     pendingStreamRegistKey = ""; pendingStreamMorning = ""
                     pendingStreamUsingSaved = false; pendingStreamConnected = false; pendingRegisterGeneration = 0
@@ -799,16 +810,23 @@ class RecognitionController(
     /** 注册回调在 executor 内继续：成功后直接连接，失败则恢复麦克风。 */
     private fun handleRegisterResult(requestId: Int, ok: Boolean, registKey: String, morning: String, nickname: String) {
         val host: String
+        val accountId: String
         val handle: Long
+        val name = nickname.ifBlank { "未知" }
         synchronized(lifecycleLock) {
             if (!running.get() || streamPhase != StreamPhase.PREPARING || pendingRegisterGeneration != requestId || streamGeneration != requestId) return
             pendingRegisterGeneration = 0
             if (!ok) { DebugDiagnostics.log(DebugLogLevel.WARN, "Chiaki", "注册失败"); endAttemptLocked("注册失败，请检查 PSN Account-ID 与配对码 PIN", failure = true); return }
-            host = pendingStreamHost; handle = sessionLock.read { sessionHandle }
-            _streamingState.update { it.copy(active = false, phase = StreamingPhase.CONNECTING, status = "正在连接 PS5 主机…") }
+            host = pendingStreamHost; accountId = pendingStreamAccountId; handle = sessionLock.read { sessionHandle }
+            // 注册成功即刻持久化凭据并清除 PIN，避免后续会话握手失败导致有效配对丢失。
+            persistStreamingCredentials(host, accountId, registKey, morning, connected = false)
+            postRegistRetryRemaining = 1
+            _streamingState.update { it.copy(active = false, phase = StreamingPhase.CONNECTING, status = "配对成功（$name），等待 PS5 就绪后连接…") }
+            DebugDiagnostics.log(DebugLogLevel.INFO, "Chiaki", "注册成功（$name），已保存配对信息；等待 1.8 秒让 PS5 完成界面切换后连接 $host")
+            scheduleStreamDelayedLocked(requestId, 1800L) {
+                connectStream(handle, host, registKey, morning, requestId, usingSaved = false)
+            }
         }
-        val name = nickname.ifBlank { "未知" }; DebugDiagnostics.log(DebugLogLevel.INFO, "Chiaki", "注册成功（$name），开始连接 $host")
-        connectStream(handle, host, registKey, morning, requestId, usingSaved = false)
     }
     /** executor 内连接 PS5；成功后切换引擎到串流音频并保存配对信息，失败则恢复麦克风。 */
     private fun connectStream(handle: Long, host: String, registKey: String, morning: String, generation: Int, usingSaved: Boolean) {
@@ -834,13 +852,30 @@ class RecognitionController(
             DebugDiagnostics.log(DebugLogLevel.MIC, "Chiaki", "会话已启动，等待 PS5 音频流（麦克风采集已停止）")
         }
     }
-    /** 保存本次成功连接的主机与配对结果，不保存一次性 PIN；下次可直接连接。 */
-    private fun persistStreamingCredentials(host: String, accountId: String, registKey: String, morning: String) {
+    /** 保存本次注册/连接成功的主机与配对结果，不保存一次性 PIN；下次可直接连接。 */
+    private fun persistStreamingCredentials(host: String, accountId: String, registKey: String, morning: String, connected: Boolean = true) {
         savedStreaming = SavedPairing(host, accountId, registKey, morning)
         streamingPrefs.edit().putString("host", host).putString("psn_account_id", accountId).remove("pin")
             .putString("regist_key", registKey).putString("morning", morning).apply()
-        _streamingState.update { it.copy(host = host, psnAccountId = accountId, status = "已连接，配对已保存，下次直接连接（无需 PIN）") }
-        DebugDiagnostics.log(DebugLogLevel.INFO, "Chiaki", "配对信息已保存，PIN 已清除，下次将直接连接")
+        if (connected) {
+            _streamingState.update { it.copy(host = host, psnAccountId = accountId, status = "已连接，配对已保存，下次直接连接（无需 PIN）") }
+            DebugDiagnostics.log(DebugLogLevel.INFO, "Chiaki", "配对信息已保存，PIN 已清除，下次将直接连接")
+        } else {
+            _streamingState.update { it.copy(host = host, psnAccountId = accountId) }
+        }
+    }
+    private fun cancelStreamDelayTimerLocked() {
+        streamDelayTimer?.cancel(); streamDelayTimer = null
+    }
+    private fun scheduleStreamDelayedLocked(generation: Int, delayMs: Long, task: () -> Unit) {
+        cancelStreamDelayTimerLocked()
+        streamDelayTimer = java.util.Timer("ChiakiDelay", true).apply {
+            schedule(object : java.util.TimerTask() {
+                override fun run() = submitStream {
+                    if (isStreamGenerationCurrent(generation)) task()
+                }
+            }, delayMs)
+        }
     }
     /** 当前是否为使用已保存配对、尚未收到“已连接”即失败的尝试。 */
     private fun isUnconfirmedSavedAttempt(): Boolean = synchronized(lifecycleLock) { pendingStreamUsingSaved && !pendingStreamConnected }
@@ -850,7 +885,7 @@ class RecognitionController(
     }
     private fun isStreamGenerationCurrent(generation: Int): Boolean = running.get() && streamGeneration == generation
     /** 在 lifecycleLock 内调用：结束当前尝试并恢复麦克风；failure 时保留失败提示。 */
-    private fun endAttemptLocked(status: String, failure: Boolean = true) { pendingRegisterGeneration = 0; streamPhase = StreamPhase.IDLE; resumeCaptureLocked(status, failure) }
+    private fun endAttemptLocked(status: String, failure: Boolean = true) { cancelStreamDelayTimerLocked(); postRegistRetryRemaining = 0; pendingRegisterGeneration = 0; streamPhase = StreamPhase.IDLE; resumeCaptureLocked(status, failure) }
     /** 停止采集并确认线程退出；超时立即置 stopping 标志，禁止任何路径启动第二生产者。 */
     private fun stopCaptureForStreaming(): Boolean {
         captureManager.stop(); captureInput?.stop()
@@ -882,7 +917,7 @@ class RecognitionController(
     }
     /** 在 lifecycleLock 内调用：停看门狗、恢复麦克风并按需重启采集；不改写 UI 相位。 */
     private fun resumeCaptureLocked(status: String, failure: Boolean = false) {
-        streamWatchdog?.cancel(); streamWatchdog = null
+        cancelStreamDelayTimerLocked(); streamWatchdog?.cancel(); streamWatchdog = null
         setAudioSourceLabel("麦克风"); restoreMicConfig()
         _streamingState.update { it.copy(active = false, phase = if (failure) StreamingPhase.FAILED else StreamingPhase.IDLE, status = status) }
         ensureCaptureThread()
@@ -896,7 +931,7 @@ class RecognitionController(
                 streamGeneration++; streamPhase = StreamPhase.TEARING_DOWN; pendingRegisterGeneration = 0
                 pendingStreamHost = ""; pendingStreamAccountId = ""; pendingStreamRegistKey = ""
                 pendingStreamMorning = ""; pendingStreamUsingSaved = false; pendingStreamConnected = false
-                streamWatchdog?.cancel(); streamWatchdog = null
+                streamWatchdog?.cancel(); streamWatchdog = null; cancelStreamDelayTimerLocked(); postRegistRetryRemaining = 0
             }
             // disconnect 同步阻塞并 join chiaki 音频线程，返回后不再有原生音频写入会话。
             StreamingClient.setEngine(0L); StreamingClient.disconnect()
@@ -939,9 +974,48 @@ class RecognitionController(
             }
             _streamingState.update { it.copy(status = text) }
             if (text.contains("会话结束") || text.contains("失败")) {
+                var retryHost = ""
+                var retryKey = ""
+                var retryMorning = ""
+                var retryUsingSaved = false
+                val shouldRetry = synchronized(lifecycleLock) {
+                    if (!pendingStreamConnected && postRegistRetryRemaining > 0 &&
+                        text.contains("Unknown Session Request Error") &&
+                        streamGeneration == generation && running.get()) {
+                        postRegistRetryRemaining--
+                        retryHost = pendingStreamHost
+                        retryKey = pendingStreamRegistKey
+                        retryMorning = pendingStreamMorning
+                        retryUsingSaved = pendingStreamUsingSaved
+                        streamPhase = StreamPhase.PREPARING
+                        streamWatchdog?.cancel(); streamWatchdog = null
+                        _streamingState.update { it.copy(active = false, phase = StreamingPhase.CONNECTING, status = "PS5 尚未就绪，2 秒后自动重试连接…") }
+                        true
+                    } else false
+                }
+                if (shouldRetry) {
+                    DebugDiagnostics.log(DebugLogLevel.WARN, "Chiaki", "首次会话请求返回 Unknown Session Request Error，2 秒后自动重试一次…")
+                    StreamingClient.setEngine(0L); StreamingClient.disconnect()
+                    synchronized(lifecycleLock) {
+                        if (isStreamGenerationCurrent(generation)) {
+                            val handle = sessionLock.read { sessionHandle }
+                            scheduleStreamDelayedLocked(generation, 2000L) {
+                                connectStream(handle, retryHost, retryKey, retryMorning, generation, usingSaved = retryUsingSaved)
+                            }
+                        }
+                    }
+                    return@submitStream
+                }
                 DebugDiagnostics.log(DebugLogLevel.WARN, "Chiaki", "串流事件：$text")
+                val hasSaved = savedStreaming.complete
                 val unconfirmedSaved = isUnconfirmedSavedAttempt()
-                teardownStreaming(if (unconfirmedSaved) "连接未成功，请确认 PS5 在线；重新开始将复用配对，重新配对请填 PIN" else "已断开串流，麦克风恢复")
+                teardownStreaming(
+                    when {
+                        hasSaved -> "连接未成功（配对已保存，可留空 PIN 直接重试）；查看调试面板获取详细日志"
+                        unconfirmedSaved -> "连接未成功，请确认 PS5 在线；重新开始将复用配对，重新配对请填 PIN"
+                        else -> "已断开串流，麦克风恢复"
+                    }
+                )
             }
         }
     }

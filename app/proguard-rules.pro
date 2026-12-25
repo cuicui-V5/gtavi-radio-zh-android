@@ -8,4 +8,5 @@
 -keep class * implements com.gtaviradio.subtitles.streaming.ChiakiCallbacks {
     void onEvent(int, java.lang.String);
     void onRegisterResult(int, boolean, java.lang.String, java.lang.String, java.lang.String);
+    void onLog(int, java.lang.String);
 }

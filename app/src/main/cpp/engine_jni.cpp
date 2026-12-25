@@ -19,6 +19,7 @@ JavaVM* g_chiaki_vm = nullptr;
 jobject g_chiaki_callbacks = nullptr;
 jmethodID g_chiaki_on_event = nullptr;
 jmethodID g_chiaki_on_register = nullptr;
+jmethodID g_chiaki_on_log = nullptr;
 std::mutex g_chiaki_cb_mutex;
 
 /* chiaki 回调线程的 JNI 环境：按需 attach，持锁复制回调与 methodID，析构时清理并 detach。 */
@@ -26,7 +27,7 @@ struct ChiakiJni {
     JNIEnv* env = nullptr;
     JavaVM* vm = nullptr;
     jobject callbacks = nullptr;
-    jmethodID on_event = nullptr, on_register = nullptr;
+    jmethodID on_event = nullptr, on_register = nullptr, on_log = nullptr;
     bool attached = false;
     ChiakiJni() {
         std::lock_guard<std::mutex> lock(g_chiaki_cb_mutex);
@@ -38,7 +39,7 @@ struct ChiakiJni {
             attached = true;
         } else if (rc != JNI_OK) { vm = nullptr; env = nullptr; return; }
         callbacks = env->NewLocalRef(g_chiaki_callbacks);
-        on_event = g_chiaki_on_event; on_register = g_chiaki_on_register;
+        on_event = g_chiaki_on_event; on_register = g_chiaki_on_register; on_log = g_chiaki_on_log;
     }
     ~ChiakiJni() {
         if (env && env->ExceptionCheck()) env->ExceptionClear();
@@ -60,6 +61,13 @@ void chiaki_reg_trampoline(int ok, const char* key, const char* morning, const c
     jni.env->CallVoidMethod(jni.callbacks, jni.on_register,
         static_cast<jint>(reinterpret_cast<intptr_t>(user)), static_cast<jboolean>(ok == 1), jkey, jmorn, jnick);
     if (jkey) jni.env->DeleteLocalRef(jkey); if (jmorn) jni.env->DeleteLocalRef(jmorn); if (jnick) jni.env->DeleteLocalRef(jnick);
+}
+
+void chiaki_log_trampoline(int level, const char* msg, void* /*user*/) {
+    ChiakiJni jni; if (!jni || !jni.on_log) return;
+    jstring jmsg = jni.env->NewStringUTF(msg ? msg : ""); if (!jmsg) return;
+    jni.env->CallVoidMethod(jni.callbacks, jni.on_log, static_cast<jint>(level), jmsg);
+    jni.env->DeleteLocalRef(jmsg);
 }
 
 template <class F, class R>
@@ -389,17 +397,20 @@ Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeDrainDebugReport(
 
 JNIEXPORT void JNICALL Java_com_gtaviradio_subtitles_engine_NativeEngine_nativeChiakiSetCallbacks(JNIEnv* env, jobject /*thiz*/, jobject callbacks) {
     try {
+        gs_chiaki_set_log_cb(nullptr, nullptr);
         std::lock_guard<std::mutex> lock(g_chiaki_cb_mutex);
         if (g_chiaki_callbacks) env->DeleteGlobalRef(g_chiaki_callbacks);
-        g_chiaki_callbacks = nullptr; g_chiaki_on_event = nullptr; g_chiaki_on_register = nullptr;
+        g_chiaki_callbacks = nullptr; g_chiaki_on_event = nullptr; g_chiaki_on_register = nullptr; g_chiaki_on_log = nullptr;
         if (!callbacks) return;
         if (env->GetJavaVM(&g_chiaki_vm) != JNI_OK) { LOGE("nativeChiakiSetCallbacks: GetJavaVM failed"); return; }
         g_chiaki_callbacks = env->NewGlobalRef(callbacks);
         jclass cls = env->GetObjectClass(callbacks);
         g_chiaki_on_event = env->GetMethodID(cls, "onEvent", "(ILjava/lang/String;)V");
         g_chiaki_on_register = env->GetMethodID(cls, "onRegisterResult", "(IZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+        g_chiaki_on_log = env->GetMethodID(cls, "onLog", "(ILjava/lang/String;)V");
         env->DeleteLocalRef(cls);
         if (env->ExceptionCheck()) env->ExceptionClear();
+        gs_chiaki_set_log_cb(g_chiaki_on_log ? chiaki_log_trampoline : nullptr, nullptr);
     } catch (const std::exception& e) { LOGE("nativeChiakiSetCallbacks exception: %s", e.what()); } catch (...) { LOGE("nativeChiakiSetCallbacks unknown exception"); }
 }
 

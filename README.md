@@ -92,6 +92,11 @@
 
 ## 📜 更新日志 (Changelog)
 
+### v1.3.2 (`2026-12-25`) — PS5 串流配对后连接竞态修复与 Chiaki 诊断日志接入
+- **修复注册成功后立刻抢跑连接与凭据丢失**（[Issue #4](https://github.com/cuicui-V5/gtavi-radio-zh-android/issues/4)）：注册成功即刻持久化 `registKey` / `morning` 并清除一次性 PIN，避免后续会话握手失败导致有效配对丢失；等待 **1.8 秒** 让 PS5 退出「请稍等 / 关联设备」界面后再发起 `sess/init`；若首次仍返回 `Unknown Session Request Error`，自动断开并在 **2 秒** 后重试一次。
+- **接入 `chiaki-ng` 内部诊断日志（脱敏降噪）**：将关键注册/握手/音频节点及全部 `WARN` / `ERROR`（含 `Reported Application Reason: 0x...`）转发至调试面板与 `logcat`（tag `ChiakiLib`），自动过滤心跳/hexdump/Ping-Pong 刷屏行并脱敏 `session Id`，仅打印脱敏 `RegistKey meta`。
+- **真机验证**：已在 PS5 Pro（`RP-Support Cmd: 144200`）+ 三星 S23（Android 16）实测通过，直接覆盖安装即可保留全部设置与已导入扩展包。
+
 ### v1.3.1 (`2026-12-20`) — 修复多麦阵列通道拓扑切换 SIGSEGV 闪退
 - **修复 4 麦/多麦模式下不定期崩溃问题**（感谢 [@gaojiaxiaowei](https://github.com/gaojiaxiaowei) 在 [Issue #3](https://github.com/cuicui-V5/gtavi-radio-zh-android/issues/3) 提供完整崩溃堆栈、根因分析与验证补丁）：当某通道被动态判为死麦或镜像（mirror）排除后又重新加入活跃集合时，其 STFT FIFO 长度短于参考通道，导致 `MicArrayDsp::run_gcc_phat_and_beam()` 中 `fifo.erase()` 发生无符号下溢并在 `__memmove_aarch64_nt` 处触发 `SIGSEGV`。
 - **FIFO 同步与边界防御加固**：活跃通道集合变化或 FIFO 长度不一致时清空并重置 OLA 状态重新同步；STFT 循环上界改为所有活跃通道中最短 FIFO 长度；`erase` 前钳制 `consumed <= fifo.size()`；非 GCC 分支亦清空 FIFO/OLA 历史；同时加固 `SpscRingBuffer` 读写帧对齐与 `append_to_ring11k` / `resamp_tmp_` 边界保护。

@@ -387,8 +387,8 @@ fun SettingsSheet(
                 val state = streamingState
                 val hostText = remember { mutableStateOf(state.host) }; val accountIdText = remember { mutableStateOf(state.psnAccountId) }; val pinText = remember { mutableStateOf("") }
                 // PIN 仅在首次或重新配对时输入；收到“已连接”后清空输入框。
-                LaunchedEffect(state.active, state.phase) {
-                    if (state.active && state.phase == StreamingPhase.STREAMING) pinText.value = ""
+                LaunchedEffect(state.active, state.phase, state.status) {
+                    if ((state.active && state.phase == StreamingPhase.STREAMING) || state.status.contains("配对成功")) pinText.value = ""
                 }
                 Text("状态：${state.phase.label}", color = Color(0xFF38BDF8), fontSize = 13.sp)
                 if (state.status.isNotEmpty()) Text(state.status, color = Color(0xFF94A3B8), fontSize = 12.sp)

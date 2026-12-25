@@ -12,4 +12,5 @@ enum class StreamingPhase(val label: String) {
 interface ChiakiCallbacks {
     @Keep fun onEvent(type: Int, text: String)
     @Keep fun onRegisterResult(requestId: Int, ok: Boolean, registKey: String, morning: String, nickname: String)
+    @Keep fun onLog(level: Int, message: String)
 }

@@ -1,5 +1,6 @@
 #include "chiaki_bridge.h"
 #include <algorithm>
+#include <android/log.h>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,43 @@ ChiakiSession gs_session;
 std::atomic<bool> gs_session_live{false};
 void *gs_ev_user = nullptr;
 std::atomic<gs_event_cb> gs_ev{nullptr};
+std::atomic<gs_log_cb> gs_log_fn{nullptr};
+std::atomic<void *> gs_log_user{nullptr};
+void gs_chiaki_log_cb(ChiakiLogLevel level, const char *msg, void *user) {
+    (void)user;
+    if (!msg || !msg[0]) return;
+    // Skip hexdump lines across all log levels to prevent debug panel flooding.
+    if (std::strncmp(msg, "offset 0  1", 11) == 0 ||
+        (msg[0] == ' ' && msg[1] == ' ' && msg[2] == ' ')) {
+        return;
+    }
+    if (level == CHIAKI_LOG_INFO) {
+        if (std::strcmp(msg, "CTRL RECEIVED") == 0 ||
+            std::strncmp(msg, "Ctrl received Heartbeat", 23) == 0 ||
+            std::strncmp(msg, "Setting motion control origin", 29) == 0 ||
+            std::strncmp(msg, "Senkusha sending Ping", 21) == 0 ||
+            std::strncmp(msg, "Senkusha received Pong", 22) == 0) {
+            return;
+        }
+    }
+    const char *out_msg = msg;
+    if (std::strncmp(msg, "Ctrl set fallback session Id", 28) == 0) {
+        out_msg = "Ctrl set fallback session Id <redacted>";
+    }
+    int prio = ANDROID_LOG_INFO;
+    int level_code = 1;
+    if (level == CHIAKI_LOG_ERROR) {
+        prio = ANDROID_LOG_ERROR;
+        level_code = 3;
+    } else if (level == CHIAKI_LOG_WARNING) {
+        prio = ANDROID_LOG_WARN;
+        level_code = 2;
+    }
+    __android_log_print(prio, "ChiakiLib", "%s", out_msg);
+    if (gs_log_cb fn = gs_log_fn.load(std::memory_order_acquire)) {
+        fn(level_code, out_msg, gs_log_user.load(std::memory_order_acquire));
+    }
+}
 std::atomic<int> gs_audio_frames{0};
 std::atomic<gamesub::RecognitionSession *> gs_engine{nullptr};
 /* Opus 解码状态仅由 chiaki 音频回调线程访问；disconnect 在 join 后销毁 */
@@ -144,6 +182,22 @@ void gs_regist_event_cb(ChiakiRegistEvent *event, void *user) {
     gs_regist_cb cb = gs_reg_cb.load(std::memory_order_acquire); if (!event || !cb) return;
     ChiakiRegisteredHost *host = event->type == CHIAKI_REGIST_EVENT_TYPE_FINISHED_SUCCESS ? event->registered_host : nullptr;
     if (!host) { cb(event->type == CHIAKI_REGIST_EVENT_TYPE_FINISHED_FAILED ? 0 : -1, "", "", "", gs_reg_user); return; }
+    {
+        size_t nonzero_len = 0;
+        bool ascii_hex = true;
+        bool high_nibble = false;
+        while (nonzero_len < CHIAKI_SESSION_AUTH_SIZE && host->rp_regist_key[nonzero_len] != '\0') {
+            const unsigned char b = static_cast<unsigned char>(host->rp_regist_key[nonzero_len]);
+            const bool is_hex = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F');
+            if (!is_hex) ascii_hex = false;
+            if ((b >> 4) >= 0xA || (b & 0xF) >= 0xA) high_nibble = true;
+            ++nonzero_len;
+        }
+        char meta[128];
+        std::snprintf(meta, sizeof(meta), "RegistKey meta: len=%zu asciiHex=%d highNibble=%d",
+                      nonzero_len, ascii_hex ? 1 : 0, high_nibble ? 1 : 0);
+        gs_chiaki_log_cb(CHIAKI_LOG_INFO, meta, nullptr);
+    }
     char key_hex[CHIAKI_SESSION_AUTH_SIZE * 2 + 1] = {0}, morning_hex[0x10 * 2 + 1] = {0};
     to_hex<CHIAKI_SESSION_AUTH_SIZE>(host->rp_regist_key, key_hex); to_hex<0x10>(host->rp_key, morning_hex);
     cb(1, key_hex, morning_hex, host->server_nickname, gs_reg_user);
@@ -151,13 +205,17 @@ void gs_regist_event_cb(ChiakiRegistEvent *event, void *user) {
 }  // namespace
 extern "C" {
 int gs_chiaki_linked(void) { return 1; }
+void gs_chiaki_set_log_cb(gs_log_cb cb, void *user) {
+    gs_log_user.store(user, std::memory_order_release);
+    gs_log_fn.store(cb, std::memory_order_release);
+}
 int gs_chiaki_connect(const char *host, const char *regist_key_hex, const char *morning_hex, gs_event_cb cb, void *user) {
     std::lock_guard<std::mutex> lock(gs_ctrl_mutex);
     pthread_once(&gs_lib_once, gs_lib_init_fn);
     stop_regist_locked();
     disconnect_session_locked();
     if (!host || !*host) return -1;
-    chiaki_log_init(&gs_log, CHIAKI_LOG_ERROR, nullptr, nullptr);
+    chiaki_log_init(&gs_log, CHIAKI_LOG_ERROR | CHIAKI_LOG_WARNING | CHIAKI_LOG_INFO, gs_chiaki_log_cb, nullptr);
     ChiakiConnectInfo info = {};
     info.ps5 = true;
     info.host = host;
@@ -183,7 +241,7 @@ int gs_chiaki_register(const char *host, const char *psn_online_id, const char *
     std::lock_guard<std::mutex> lock(gs_ctrl_mutex);
     stop_regist_locked();
     if (!psn_online_id || !*psn_online_id || !pin || !*pin) return -1;
-    pthread_once(&gs_lib_once, gs_lib_init_fn); chiaki_log_init(&gs_log, CHIAKI_LOG_ERROR, nullptr, nullptr); gs_reg_user = user;
+    pthread_once(&gs_lib_once, gs_lib_init_fn); chiaki_log_init(&gs_log, CHIAKI_LOG_ERROR | CHIAKI_LOG_WARNING | CHIAKI_LOG_INFO, gs_chiaki_log_cb, nullptr); gs_reg_user = user;
     gs_reg_cb.store(cb, std::memory_order_release);
     ChiakiRegistInfo info = {};
     info.target = CHIAKI_TARGET_PS5_1;
@@ -214,6 +272,7 @@ int gs_chiaki_audio_frames(void) { return gs_audio_frames.load(std::memory_order
 #else /* GAMESUB_HAS_CHIAKI 未定义：未链接 chiaki 依赖时提供安全默认值 */
 extern "C" {
 int gs_chiaki_linked(void) { return 0; }
+void gs_chiaki_set_log_cb(gs_log_cb, void *) {}
 int gs_chiaki_connect(const char *, const char *, const char *, gs_event_cb, void *) { return -5; }
 int gs_chiaki_register(const char *, const char *, const char *, gs_regist_cb, void *) { return -5; }
 void gs_chiaki_disconnect(void) {}
