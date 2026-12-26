@@ -379,6 +379,24 @@ code {
   color: var(--text-muted);
 }
 
+/* Intro Video */
+.video-frame {
+  max-inline-size: 60rem;
+  margin-inline: auto;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: #000000;
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+}
+
+.intro-video {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000000;
+}
+
 /* Feature Grid */
 .feature-grid {
   display: grid;

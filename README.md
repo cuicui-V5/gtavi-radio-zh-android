@@ -16,6 +16,18 @@
 
 ---
 
+## 🎬 视频介绍
+
+<div align="center">
+
+[![点击观看项目介绍视频](docs/media/intro-poster.jpg)](https://cuicui-V5.github.io/gtavi-radio-zh-android/#video)
+
+**[▶ 前往官网在线观看介绍视频（1 分 46 秒）](https://cuicui-V5.github.io/gtavi-radio-zh-android/#video)** · **[⬇ 下载视频文件（Release `media-v1.0.0`）](https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/download/media-v1.0.0/intro.mp4)**
+
+</div>
+
+---
+
 ## 💡 项目缘起与特别致谢 (Credits & Acknowledgements)
 
 > **本项目的所有核心字幕数据库、声学指纹库与识别算法灵感均源自原作者 [liusihang](https://github.com/liusihang) 的开源项目 [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)（GameSub 插件）与 [Veyra](https://github.com/liusihang/Veyra-LocalizationPlus)！**
