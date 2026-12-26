@@ -379,10 +379,29 @@ code {
   color: var(--text-muted);
 }
 
-/* Intro Video */
+/* Intro & Demo Videos */
+.video-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+@media (min-width: 52rem) {
+  .video-grid {
+    grid-template-columns: minmax(0, 1.95fr) minmax(14rem, 0.62fr);
+    align-items: stretch;
+  }
+}
+
+.video-card {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
 .video-frame {
-  max-inline-size: 60rem;
-  margin-inline: auto;
   border-radius: var(--radius-lg);
   overflow: hidden;
   background: #000000;
@@ -390,11 +409,36 @@ code {
   box-shadow: var(--shadow);
 }
 
-.intro-video {
+.video-frame-portrait {
+  max-inline-size: 21rem;
+  margin-inline: auto;
+  inline-size: 100%;
+}
+
+.intro-video,
+.demo-video {
   display: block;
   inline-size: 100%;
-  aspect-ratio: 16 / 9;
   background: #000000;
+  object-fit: contain;
+}
+
+.intro-video {
+  aspect-ratio: 16 / 9;
+}
+
+.demo-video {
+  aspect-ratio: 9 / 16;
+}
+
+.video-caption {
+  font-size: 0.9rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.video-caption strong {
+  color: var(--text);
 }
 
 /* Feature Grid */

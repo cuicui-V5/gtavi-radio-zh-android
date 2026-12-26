@@ -16,13 +16,14 @@
 
 ---
 
-## 🎬 视频介绍
+## 🎬 视频介绍 & 实机演示
 
 <div align="center">
 
-[![点击观看项目介绍视频](docs/media/intro-poster.jpg)](https://cuicui-V5.github.io/gtavi-radio-zh-android/#video)
-
-**[▶ 前往官网在线观看介绍视频（1 分 46 秒）](https://cuicui-V5.github.io/gtavi-radio-zh-android/#video)** · **[⬇ 下载视频文件（Release `media-v1.0.0`）](https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/download/media-v1.0.0/intro.mp4)**
+| 项目介绍视频（1 分 46 秒） | 实机效果演示（3 分 55 秒） |
+| :---: | :---: |
+| [![点击观看项目介绍视频](docs/media/intro-poster.jpg)](https://cuicui-V5.github.io/gtavi-radio-zh-android/#video) | <a href="https://cuicui-V5.github.io/gtavi-radio-zh-android/#video"><img src="docs/media/demo-poster.jpg" alt="点击观看实机效果演示" width="220"></a> |
+| [▶ 官网在线观看](https://cuicui-V5.github.io/gtavi-radio-zh-android/#video) · [⬇ 下载 (`intro.mp4`)](https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/download/media-v1.0.0/intro.mp4) | [▶ 官网在线观看](https://cuicui-V5.github.io/gtavi-radio-zh-android/#video) · [⬇ 下载 (`demo.mp4`)](https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/download/media-v1.0.0/demo.mp4) |
 
 </div>
 
